@@ -2,6 +2,18 @@
 
 > v2.0.0 为首次公开发布版本；此前的 v1.x 为内部迭代版，不作为公开版本分发。
 
+## v2.5.3（versionCode 63）
+
+> 包名迁移版本：applicationId 从 `app.xiaobuswipe` 迁移到 `io.github.cxhuyo.xiaobuswipe`，为符合 LSPosed 官方模块仓库的包名前缀验证规则。功能与 v2.5.2 完全一致。
+
+### 变更
+
+- **包名变更为 `io.github.cxhuyo.xiaobuswipe`**：LSPosed 官方仓库要求 `com.*` 等自有域名前缀配置 TXT 记录验证，`app.*` 前缀不在免验证通道（`io.github.<用户名>`）内，故迁移到 GitHub 账号命名空间。
+- **兼容性提示**：包名变更后无法覆盖安装旧版本，需先卸载旧包，并在 LSPosed 中重新启用模块、重新勾选作用域；模块内部配置随包名重置，需重新导入。
+- Java namespace 与代码包路径保持 `app.xiaobuswipe` 不变（`LauncherAlias` 等 Manifest 组件名基于 namespace，无需变更），仅 applicationId 迁移。
+
+---
+
 ## v2.5.2（versionCode 62）
 
 > 修复 v2.5.1 笔迹判定未生效：改为手写引擎事件驱动

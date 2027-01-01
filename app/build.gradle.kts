@@ -10,7 +10,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "app.xiaobuswipe"
+        applicationId = "io.github.cxhuyo.xiaobuswipe"
         minSdk = 28
         targetSdk = 35
         // 版本号统一由根目录 gradle.properties 的 VERSION_CODE / VERSION_NAME 提供，
