@@ -2,7 +2,11 @@ package app.xiaobuswipe;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -10,6 +14,7 @@ import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
@@ -34,6 +39,10 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -108,8 +117,12 @@ public final class MainActivity extends Activity {
     private static final String UI_PREFS = "ui_state";
     /** 记录「已看过关于页」的版本号；升级后版本号变化，红点重新出现。 */
     private static final String KEY_ABOUT_BADGE_VERSION = "about_badge_version";
+    private static final int REQUEST_EXPORT_FILE = 1001;
+    private static final int REQUEST_IMPORT_FILE = 1002;
+    private static final int MAX_IMPORT_BYTES = 512 * 1024;
 
     private TextView aboutButton;
+    private String pendingExportText;
     private View aboutBadge;
 
     private SeekBar threshold;
@@ -133,6 +146,18 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (hideIcon != null) hideIcon.setChecked(isLauncherIconHidden());
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null) return;
+        Uri uri = data.getData();
+        if (uri == null) return;
+        if (requestCode == REQUEST_EXPORT_FILE) {
+            writeExportFile(uri);
+        } else if (requestCode == REQUEST_IMPORT_FILE) {
+            readImportFile(uri);
+        }
     }
 
     private void configureWindow() {
@@ -169,6 +194,7 @@ public final class MainActivity extends Activity {
         LinearLayout optionsPage = vertical();
         optionsPage.addView(buildGestureCard());
         optionsPage.addView(buildGeneralCard());
+        optionsPage.addView(buildBackupCard());
         optionsPage.addView(buildSupportCard());
 
         content.addView(qwertyPage, new LinearLayout.LayoutParams(
@@ -670,6 +696,271 @@ public final class MainActivity extends Activity {
         note.setPadding(dp(18), 0, dp(18), dp(14));
         card.addView(note);
         return card;
+    }
+
+    // ==================== 配置导入与导出 ====================
+
+    private View buildBackupCard() {
+        LinearLayout card = createCard("配置备份与迁移",
+                "导出为 JSON 文本，包含全部按键手势、距离、标签、插入文本与通用选项。", true);
+        card.addView(buildLinkRow("导出配置", "生成配置文本，可复制、分享或保存为文件",
+                this::showExportDialog));
+        card.addView(divider());
+        card.addView(buildLinkRow("导入配置", "从文件或剪贴板读取，覆盖当前配置并同步到输入法",
+                this::showImportSourceDialog));
+        return card;
+    }
+
+    private void showExportDialog() {
+        Config config = configFromUi(prefs.getInt(Config.KEY_REVISION, 0));
+        String json;
+        try {
+            json = ConfigTransfer.encode(config, currentVersionCode(), versionLabel());
+        } catch (Throwable throwable) {
+            Toast.makeText(this, "生成配置文本失败：" + throwable.getMessage(),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        pendingExportText = json;
+
+        LinearLayout host = vertical();
+        host.setPadding(dp(20), dp(4), dp(20), 0);
+
+        TextView summary = text(ConfigTransfer.describe(config), 12, COLOR_SECONDARY);
+        host.addView(summary);
+
+        TextView preview = text(json, 12, COLOR_TEXT);
+        preview.setTypeface(Typeface.MONOSPACE);
+        preview.setTextIsSelectable(true);
+        preview.setLineSpacing(0f, 1.08f);
+        preview.setPadding(dp(10), dp(10), dp(10), dp(10));
+        preview.setBackground(rounded(COLOR_KEY_IDLE, 10, 1, COLOR_KEY_STROKE));
+        ScrollView previewScroll = new ScrollView(this);
+        previewScroll.setFillViewport(true);
+        previewScroll.addView(preview);
+        LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(200));
+        previewParams.topMargin = dp(10);
+        host.addView(previewScroll, previewParams);
+
+        LinearLayout actions = horizontal();
+        actions.setPadding(0, dp(12), 0, dp(4));
+        TextView copy = dialogAction("复制文本", true, () -> {
+            if (copyToClipboard("XiaoBu-Swipe 配置", pendingExportText)) {
+                Toast.makeText(this, "配置文本已复制到剪贴板", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "复制失败：剪贴板不可用", Toast.LENGTH_SHORT).show();
+            }
+        });
+        TextView saveFile = dialogAction("保存为文件", false, this::pickExportTarget);
+        TextView share = dialogAction("分享", false, this::shareExportText);
+        actions.addView(copy, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        LinearLayout.LayoutParams mid = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        mid.leftMargin = dp(8);
+        mid.rightMargin = dp(8);
+        actions.addView(saveFile, mid);
+        actions.addView(share, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        host.addView(actions);
+
+        new AlertDialog.Builder(this)
+                .setTitle("导出配置")
+                .setView(host)
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private TextView dialogAction(String label, boolean primary, Runnable action) {
+        TextView view = text(label, 14, primary ? Color.WHITE : COLOR_ACCENT);
+        view.setTypeface(Typeface.DEFAULT_BOLD);
+        view.setGravity(Gravity.CENTER);
+        view.setPadding(dp(8), dp(8), dp(8), dp(8));
+        view.setBackground(rounded(primary ? COLOR_ACCENT : COLOR_ACCENT_SOFT, 10, 0, 0));
+        view.setClickable(true);
+        view.setFocusable(true);
+        view.setOnClickListener(v -> action.run());
+        return view;
+    }
+
+    private boolean copyToClipboard(String label, String value) {
+        if (value == null) return false;
+        try {
+            ClipboardManager manager =
+                    (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (manager == null) return false;
+            manager.setPrimaryClip(ClipData.newPlainText(label, value));
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void pickExportTarget() {
+        if (pendingExportText == null) return;
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(ConfigTransfer.MIME);
+        String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+                .format(new java.util.Date());
+        intent.putExtra(Intent.EXTRA_TITLE, "xiaobuswipe-config-" + stamp + ".json");
+        try {
+            startActivityForResult(intent, REQUEST_EXPORT_FILE);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "没有可用的文件保存入口，请改用复制或分享", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void shareExportText() {
+        if (pendingExportText == null) return;
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_SUBJECT, "XiaoBu-Swipe 配置备份");
+            send.putExtra(Intent.EXTRA_TEXT, pendingExportText);
+            startActivity(Intent.createChooser(send, "分享配置"));
+        } catch (Throwable throwable) {
+            Toast.makeText(this, "分享失败：" + throwable.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void writeExportFile(Uri uri) {
+        if (pendingExportText == null) return;
+        try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+            if (out == null) throw new java.io.IOException("无法打开输出流");
+            out.write(pendingExportText.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            Toast.makeText(this, "配置已保存到所选文件", Toast.LENGTH_LONG).show();
+        } catch (Throwable throwable) {
+            Toast.makeText(this, "保存文件失败：" + throwable.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showImportSourceDialog() {
+        String[] items = {"从剪贴板导入", "从文件导入"};
+        new AlertDialog.Builder(this)
+                .setTitle("导入配置")
+                .setItems(items, (dialog, which) -> {
+                    if (which == 0) importFromClipboard();
+                    else pickImportFile();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void importFromClipboard() {
+        try {
+            ClipboardManager manager =
+                    (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (manager == null || !manager.hasPrimaryClip()) {
+                Toast.makeText(this, "剪贴板为空，请先复制导出的配置文本", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            ClipData clip = manager.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                Toast.makeText(this, "剪贴板为空，请先复制导出的配置文本", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            CharSequence text = clip.getItemAt(0).coerceToText(this);
+            handleImportText(text == null ? null : text.toString(), "剪贴板");
+        } catch (Throwable throwable) {
+            Toast.makeText(this, "读取剪贴板失败：" + throwable.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void pickImportFile() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            startActivityForResult(intent, REQUEST_IMPORT_FILE);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "没有可用的文件选择入口，请改用剪贴板导入", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void readImportFile(Uri uri) {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new java.io.IOException("无法打开文件");
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int total = 0;
+            int read;
+            while ((read = in.read(chunk)) != -1) {
+                total += read;
+                if (total > MAX_IMPORT_BYTES) {
+                    throw new java.io.IOException("文件过大（超过 512 KB）");
+                }
+                buffer.write(chunk, 0, read);
+            }
+            handleImportText(new String(buffer.toByteArray(), StandardCharsets.UTF_8), "文件");
+        } catch (Throwable throwable) {
+            Toast.makeText(this, "读取文件失败：" + throwable.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void handleImportText(String raw, String source) {
+        Config imported;
+        try {
+            imported = ConfigTransfer.decode(raw);
+        } catch (IllegalArgumentException e) {
+            Toast.makeText(this, "导入失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        } catch (Throwable throwable) {
+            Toast.makeText(this, "导入失败：配置内容无法解析", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String message = "来源：" + source + "\n" + ConfigTransfer.describe(imported)
+                + "\n\n导入后将覆盖当前全部按键手势、距离、标签、插入文本与通用选项，"
+                + "并立即同步到小布输入法（桌面图标隐藏状态不受影响）。";
+        new AlertDialog.Builder(this)
+                .setTitle("确认导入配置")
+                .setMessage(message)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("覆盖导入", (dialog, which) -> applyImportedConfig(imported))
+                .show();
+    }
+
+    private void applyImportedConfig(Config imported) {
+        int revision = prefs.getInt(Config.KEY_REVISION, 0) + 1;
+        imported.revision = revision;
+        boolean keepHideIcon = prefs.getBoolean(Config.KEY_HIDE_ICON, false);
+        SharedPreferences.Editor editor = prefs.edit();
+        for (String key : new ArrayList<>(prefs.getAll().keySet())) {
+            if (!Config.KEY_HIDE_ICON.equals(key)) editor.remove(key);
+        }
+        ConfigCodec.writeToPreferences(editor, imported);
+        editor.remove("text_start").remove("text_end")
+                .putBoolean(Config.KEY_HIDE_ICON, keepHideIcon)
+                .putInt(Config.KEY_REVISION, revision);
+        if (!editor.commit()) {
+            Toast.makeText(this, "配置导入失败", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        Intent changed = new Intent(Config.ACTION_CONFIG_CHANGED);
+        changed.setPackage("com.oplus.keyboard");
+        ConfigSnapshot.putInto(changed, imported);
+        sendBroadcast(changed);
+
+        loadUiState();
+        applyImportedUiState(imported);
+        Toast.makeText(this, "配置已导入并同步到小布输入法", Toast.LENGTH_LONG).show();
+    }
+
+    /** 导入后把非按键控件（阈值、勾选项）与键面刷新为导入值。 */
+    private void applyImportedUiState(Config config) {
+        int qwertyValue = clamp(config.thresholdDp,
+                Config.MIN_THRESHOLD_DP, Config.MAX_THRESHOLD_DP, Config.DEFAULT_THRESHOLD_DP);
+        int t9Value = clamp(config.t9ThresholdDp,
+                Config.MIN_T9_THRESHOLD_DP, Config.MAX_T9_THRESHOLD_DP,
+                Config.DEFAULT_T9_THRESHOLD_DP);
+        if (threshold != null) threshold.setProgress(qwertyValue - Config.MIN_THRESHOLD_DP);
+        if (t9Threshold != null) t9Threshold.setProgress(t9Value - Config.MIN_T9_THRESHOLD_DP);
+        if (thresholdValue != null) thresholdValue.setText(qwertyValue + " dp");
+        if (t9ThresholdValue != null) t9ThresholdValue.setText(t9Value + " dp");
+        if (showKeyLabels != null) showKeyLabels.setChecked(config.showKeyLabels);
+        if (showTriggerHint != null) showTriggerHint.setChecked(config.showTriggerHint);
+        if (vibration != null) vibration.setChecked(config.vibration);
+        refreshKeyViews();
     }
 
     // ==================== 关于页面 ====================

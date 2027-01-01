@@ -4,6 +4,33 @@
 > 仓库级变更记录以根目录 CHANGELOG.md 为准，两者内容应保持一致。
 
 
+v2.6.0（versionCode 64）
+对比版本：v2.5.3（versionCode 63）
+
+
+一、新增：配置导入与导出
+
+1. 手势与选项页新增「配置备份与迁移」卡片：导出配置 / 导入配置。
+2. 导出：把全部设置编码为带格式头与摘要的 JSON 文本；可复制到剪贴板、保存为 .json 文件、分享。
+3. 导入：支持剪贴板粘贴或选择文件（UTF-8，<=512KB）；校验格式后预览摘要，
+   确认即覆盖当前全部配置（保留桌面图标隐藏状态）并同步到小布输入法、刷新界面。
+
+二、实现说明
+
+1. 新增 ConfigTransfer.java：encode 复用 ConfigCodec.write，decode 校验 format 与
+   formatVersion 后复用 ConfigCodec.read。
+2. MainActivity 增加卡片、导出/导入弹窗、SAF 文件读写（onActivityResult）与导入应用逻辑。
+
+
+v2.5.3（versionCode 63）
+对比版本：v2.5.2（versionCode 62）
+
+
+一、包名迁移：applicationId 从 app.xiaobuswipe 迁移到 io.github.cxhuyo.xiaobuswipe
+（LSPosed 官方收录合规；namespace 与代码包路径仍为 app.xiaobuswipe）。
+二、包名变更后无法覆盖安装旧版本，需卸载旧包并在 LSPosed 重新启用与勾选作用域。
+
+
 v2.5.2（versionCode 62）
 对比版本：v2.5.1（versionCode 61）
 

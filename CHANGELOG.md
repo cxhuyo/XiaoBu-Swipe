@@ -2,6 +2,27 @@
 
 > v2.0.0 为首次公开发布版本；此前的 v1.x 为内部迭代版，不作为公开版本分发。
 
+## v2.6.0（versionCode 64）
+
+> 新增配置导入与导出；合入 v2.5.3 包名迁移
+
+### 新增：配置导入与导出
+
+- **入口**：「手势与选项」页新增「配置备份与迁移」卡片，包含「导出配置」「导入配置」两项。
+- **导出配置**：把当前界面全部设置（按键四方向绑定、按键级距离、自定义标签、插入文本、阈值、通用选项）编码为带格式头（`format` / `formatVersion` / 应用版本 / 导出时间 / 摘要）的 JSON 文本，弹窗内可预览并：
+  - 复制文本到剪贴板；
+  - 保存为 `.json` 文件（系统文件保存器 SAF）；
+  - 直接分享文本。
+- **导入配置**：支持从剪贴板粘贴或选择文件（UTF-8，上限 512 KB）；解析校验格式与版本后先弹出摘要确认，确认后覆盖当前全部配置（保留桌面图标隐藏状态）并广播同步到小布输入法，界面立即刷新为导入结果；阈值、勾选项、键面标签一并更新。
+- 兼容性：导入时越界阈值、失效动作由 `Config` 归一；旧版本导出中没有的新字段取默认值。导出不包含桌面图标隐藏状态与「关于」红点状态。
+
+### 实现说明
+
+- 新增 `ConfigTransfer.java`：`encode(Config, versionCode, versionName)` 复用 `ConfigCodec.write` 写出全部偏好键值到 `config` 对象；`decode(String)` 校验 `format=xiaobuswipe-config`、`formatVersion<=1` 后复用 `ConfigCodec.read` 还原；`describe(Config)` 生成摘要。
+- `MainActivity`：新增「配置备份与迁移」卡片与导出/导入弹窗、`onActivityResult` 处理 `ACTION_CREATE_DOCUMENT` / `ACTION_OPEN_DOCUMENT`、`applyImportedConfig` 清空旧配置键（保留 `hide_icon`）后写入并广播。
+
+---
+
 ## v2.5.3（versionCode 63）
 
 > 包名迁移版本：applicationId 从 `app.xiaobuswipe` 迁移到 `io.github.cxhuyo.xiaobuswipe`，为符合 LSPosed 官方模块仓库的包名前缀验证规则。功能与 v2.5.2 完全一致。

@@ -1,6 +1,6 @@
 # 小布输入法下滑快捷键（XiaoBu-Swipe）
 
-![Android](https://img.shields.io/badge/Android-9.0%2B-3DDC84?logo=android&logoColor=white) ![LSPosed](https://img.shields.io/badge/LSPosed-libxposed%20API%20102-1E88E5) ![Version](https://img.shields.io/badge/version-2.5.2-2E7D32) ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
+![Android](https://img.shields.io/badge/Android-9.0%2B-3DDC84?logo=android&logoColor=white) ![LSPosed](https://img.shields.io/badge/LSPosed-libxposed%20API%20102-1E88E5) ![Version](https://img.shields.io/badge/version-2.6.0-2E7D32) ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 
 为 OPPO / 一加 / realme 的**小布输入法（Breeno Keyboard）**增加可自定义的按键滑动快捷操作。
 
@@ -25,6 +25,7 @@
 | 一键解绑    | 方向弹窗左下角一次清空该键四个方向的动作、距离与文本                                                                                    |
 | 动作搜索    | 动作选择器为双列网格，支持关键字实时过滤                                                                                          |
 | 键面标签    | 键帽底部显示当前绑定，已绑定的按键高亮                                                                                           |
+| 配置备份迁移  | 「手势与选项」页支持导出配置为 JSON 文本（复制 / 保存文件 / 分享），以及从剪贴板或文件导入并覆盖当前配置（桌面图标隐藏状态不受影响）                                   |
 | 大小写模式切换 | 一次触发进入大写锁定，再次触发回到小写，弥补小布无独立 Caps Lock 键                                                                       |
 | 关于页     | 独立页面：免费声明、开源出处、酷安链接、赞赏码                                                                                       |
 
@@ -133,8 +134,8 @@ keyPassword=******
 版本号统一由根目录 `gradle.properties` 管理：
 
 ```properties
-VERSION_CODE=62
-VERSION_NAME=2.5.2
+VERSION_CODE=64
+VERSION_NAME=2.6.0
 ```
 
 ---
@@ -150,12 +151,13 @@ XiaoBu-Swipe/
 │  ├─ libs/api-102.0.0.aar            # libxposed API 102（本地依赖，离线可构建）
 │  └─ src/main/
 │     ├─ AndroidManifest.xml
-│     ├─ java/app/xiaobuswipe/        # 22 个源文件
+│     ├─ java/app/xiaobuswipe/        # 23 个源文件
 │     │  ├─ MainHook.java             # 手势拦截与动作执行
 │     │  ├─ MainActivity.java         # 模块设置界面
 │     │  ├─ AboutActivity.java        # 关于页（独立 Activity）
 │     │  ├─ Config.java               # 配置模型
 │     │  ├─ ConfigCodec.java          # 配置序列化（兼容旧格式）
+│     │  ├─ ConfigTransfer.java       # 配置导入/导出 JSON 编解码
 │     │  ├─ ActionRegistry.java       # 动作注册表
 │     │  ├─ KeyResolver.java          # 按键识别
 │     │  ├─ NativePanelBridge.java    # 原生剪贴板/常用语面板桥接
@@ -181,7 +183,7 @@ XiaoBu-Swipe/
 
 完整变更见 [CHANGELOG.md](CHANGELOG.md)（纯文本版：[docs/CHANGELOG.txt](docs/CHANGELOG.txt)）。
 
-当前版本 **2.5.2（versionCode 62）**：在 v2.5.0「已配置手势的按键自动屏蔽小布键盘手写」的基础上，手写笔迹未消失期间自动解除这些按键的屏蔽并暂停模块手势，可在任意按键上接着起笔续写（v2.5.2 改为手写引擎落笔/清空事件驱动判定）。完整功能见 v2.5.2、v2.5.1、v2.5.0 与 v2.0.0 章节。
+当前版本 **2.6.0（versionCode 64）**：新增「配置导入与导出」（JSON 文本，可复制、保存文件、分享；支持从剪贴板或文件导入并覆盖当前配置），并合入 v2.5.3 包名迁移（applicationId → `io.github.cxhuyo.xiaobuswipe`）。完整功能见 v2.6.0、v2.5.3、v2.5.0 与 v2.0.0 章节。
 
 ---
 

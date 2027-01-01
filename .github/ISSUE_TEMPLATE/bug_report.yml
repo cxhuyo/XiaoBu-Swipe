@@ -13,7 +13,7 @@ body:
     attributes:
       label: 模块版本
       description: 设置页标题下方或关于页页脚显示的版本号
-      placeholder: 例如 2.5.2（versionCode 62）
+      placeholder: 例如 2.6.0（versionCode 64）
     validations:
       required: true
 
