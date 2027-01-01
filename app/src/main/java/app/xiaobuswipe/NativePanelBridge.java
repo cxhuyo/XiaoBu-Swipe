@@ -18,8 +18,13 @@ import java.util.List;
  * 「版本坐标表」：每个 Variant 记录该版本下 单例→总线→投递方法→lambda→面板 的反射坐标，
  * 运行时按顺序尝试，首个走通的即生效。
  *
- * <p>已核实的两套坐标：
+ * <p>已核实的坐标：
  * <ul>
+ *   <li>1.10.24.17-mkt：{@code base.manager.b.o(Function1, Object)} 已下移到容器管理器，
+ *       单例为 {@code input.manager.u}（静态 Lazy 字段 {@code l}），直接调
+ *       {@code u.o(null, base.manager.h.a)} 即可建出面板 {@code body.F}；</li>
+ *   <li>1.9.25.17-mkt：{@code k0.c.getValue().b().n(null, base.manager.g.a)}，
+ *       面板 {@code body.F}；</li>
  *   <li>1.8.35.17-mkt：{@code Z.a.a().b().n(b.f.a, new manager.t(16))}，面板 body.H；</li>
  *   <li>1.9.18.17-mkt：{@code j0.f15327c.getValue().b().n(base.manager.g.f11777a,
  *       new input.manager.C0991b(22))}，面板 body.I。</li>
@@ -27,6 +32,9 @@ import java.util.List;
  *
  * <p>注意：jadx 显示的参数顺序为 (headType, lambda)，但运行时存在合成桥方法
  * (Function0, Object)。故 open 时两种实参顺序都会尝试。
+ * 1.9.25 起分发方法允许 lambda 为 null（只创建并挂载面板），剪贴板场景直接传 null，
+ * 常用语仍由面板自身的切段方法（1.9.25 为 t(Z)，1.10.24 为 s(Z)）切到段 1，
+ * 避免依赖随时会变的 case 序号。
  */
 final class NativePanelBridge {
 
@@ -36,18 +44,29 @@ final class NativePanelBridge {
         final String singletonClass;
         /** 非空：kotlin Lazy 静态字段名（新式）；空：走旧式内部类 Companion.a()。 */
         final String singletonLazyField;
+        /**
+         * 拿到「总线」的零参方法名。1.9.25 及之前为 {@code b()}（门面 → 事件总线）；
+         * 1.10.24 起分发方法已并入容器管理器本身，直接传 null 表示门面即总线。
+         */
+        final String busMethod;
+        /** 总线上的分发方法名：旧版 {@code n(Function0, Object)}，1.10.24 为 {@code o(Function1, Object)}。 */
+        final String postMethod;
         final String paramClass;
         final String paramField;
+        /** 为 null 时向分发方法传 null（仅创建面板，不执行额外操作）。 */
         final String lambdaClass;
         final int clipboardCase;
         final String panelClass;
 
         Variant(String label, String singletonClass, String singletonLazyField,
+                String busMethod, String postMethod,
                 String paramClass, String paramField, String lambdaClass,
                 int clipboardCase, String panelClass) {
             this.label = label;
             this.singletonClass = singletonClass;
             this.singletonLazyField = singletonLazyField;
+            this.busMethod = busMethod;
+            this.postMethod = postMethod;
             this.paramClass = paramClass;
             this.paramField = paramField;
             this.lambdaClass = lambdaClass;
@@ -66,13 +85,27 @@ final class NativePanelBridge {
      * {@code g.f11777a} 实际是 {@code g.a}。
      */
     private static final Variant[] VARIANTS = {
+            new Variant("1.10.24",
+                    "com.oplus.keyboard.input.manager.u", "l",
+                    null, "o",
+                    "com.oplus.keyboard.base.manager.h", "a",
+                    null, 0,
+                    "com.oplus.keyboard.input.view.body.F"),
+            new Variant("1.9.25",
+                    "com.oplus.keyboard.input.view.k0", "c",
+                    "b", "n",
+                    "com.oplus.keyboard.base.manager.g", "a",
+                    null, 0,
+                    "com.oplus.keyboard.input.view.body.F"),
             new Variant("1.9.18",
                     "com.oplus.keyboard.input.view.j0", "c",
+                    "b", "n",
                     "com.oplus.keyboard.base.manager.g", "a",
                     "com.oplus.keyboard.input.manager.b", 22,
                     "com.oplus.keyboard.input.view.body.I"),
             new Variant("1.8.35",
                     "com.oplus.keyboard.input.view.Z", null,
+                    "b", "n",
                     "com.oplus.keyboard.base.manager.b$f", "a",
                     "com.oplus.keyboard.input.manager.t", 16,
                     "com.oplus.keyboard.input.view.body.H"),
@@ -114,20 +147,23 @@ final class NativePanelBridge {
             logger.info("native panel bridge: " + variant.label + " singleton unresolved");
             return false;
         }
-        Object bus = invokeNoArg(facade, "b");
+        Object bus = variant.busMethod == null ? facade : invokeNoArg(facade, variant.busMethod);
         if (bus == null) {
             logger.info("native panel bridge: " + variant.label + " event bus unresolved");
             return false;
         }
         Object param = staticField(loader, variant.paramClass, variant.paramField);
-        Object lambda = panelLambda(loader, variant.lambdaClass, variant.clipboardCase);
-        if (param == null || lambda == null) {
+        Object lambda = variant.lambdaClass == null
+                ? null
+                : panelLambda(loader, variant.lambdaClass, variant.clipboardCase);
+        if (param == null || (variant.lambdaClass != null && lambda == null)) {
             logger.info("native panel bridge: " + variant.label + " param/lambda unresolved");
             return false;
         }
-        List<Method> candidates = collectPostMethods(bus);
+        List<Method> candidates = collectPostMethods(bus, variant.postMethod);
         if (candidates.isEmpty()) {
-            logger.info("native panel bridge: " + variant.label + " no 2-arg n() on bus");
+            logger.info("native panel bridge: " + variant.label + " no 2-arg "
+                    + variant.postMethod + "() on bus");
             return false;
         }
         StringBuilder sig = new StringBuilder();
@@ -139,7 +175,7 @@ final class NativePanelBridge {
         }
         logger.info("native panel candidates=[" + sig + "] variant=" + variant.label
                 + " param=" + param.getClass().getName()
-                + " lambda=" + lambda.getClass().getName());
+                + " lambda=" + (lambda == null ? "null" : lambda.getClass().getName()));
 
         // 运行时可能是 (Function0, Object)，也可能与源码一致为 (headType, Function0)，两种都试。
         Object[][] argOrders = { { lambda, param }, { param, lambda } };
@@ -253,14 +289,14 @@ final class NativePanelBridge {
     }
 
     /**
-     * 收集事件总线上所有 2 参数的 n() 重载（含父类与 R8 合成桥方法）。
+     * 收集事件总线上所有 2 参数的分发重载（含父类与 R8 合成桥方法）。
      * 不按签名猜测，逐个尝试实参，首个接受者即入口。
      */
-    private static List<Method> collectPostMethods(Object bus) {
+    private static List<Method> collectPostMethods(Object bus, String methodName) {
         List<Method> candidates = new ArrayList<>();
         for (Class<?> type = bus.getClass(); type != null; type = type.getSuperclass()) {
             for (Method method : type.getDeclaredMethods()) {
-                if (!"n".equals(method.getName())) continue;
+                if (!methodName.equals(method.getName())) continue;
                 if (method.getParameterTypes().length != 2) continue;
                 method.setAccessible(true);
                 candidates.add(method);
@@ -270,9 +306,9 @@ final class NativePanelBridge {
     }
 
     /**
-     * 常用语（快捷发送）：面板本身是剪贴板面板的第 1 段（段 0=剪贴板，段 1=常用语）。
-     * 剪贴板 lambda 已把面板打开并停在段 0，这里在同帧内对面板调用 t(true)，
-     * 该方法会把段状态置 1 并 selectSegmentAt(1)，从而直接展示常用语。
+     * 常用语（打开常用语）：面板本身是剪贴板面板的第 1 段（段 0=剪贴板，段 1=常用语）。
+     * 剪贴板分发已把面板打开并停在段 0，这里在同帧内对面板调用切段方法，
+     * 把段状态置 1 并 selectSegmentAt(1)，从而直接展示常用语。
      */
     private void switchToPhrase(View root, String panelClass) {
         View panel = findPanelByClass(root, panelClass);
@@ -288,15 +324,26 @@ final class NativePanelBridge {
         }, 80L);
     }
 
+    /** 切段方法名：1.9.25 及之前为 t(Z)，1.10.24 起改为 s(Z)，按顺序尝试。 */
+    private static final String[] PHRASE_METHODS = {"t", "s"};
+
     private void switchToPhraseNow(View panel) {
-        try {
-            Method t = panel.getClass().getMethod("t", boolean.class);
-            t.setAccessible(true);
-            t.invoke(panel, true);
-            logger.info("phrase switch done (" + panel.getClass().getName() + ".t(true))");
-        } catch (Throwable throwable) {
-            logger.error("phrase switch failed", throwable);
+        for (String name : PHRASE_METHODS) {
+            try {
+                Method method = panel.getClass().getMethod(name, boolean.class);
+                method.setAccessible(true);
+                method.invoke(panel, true);
+                logger.info("phrase switch done (" + panel.getClass().getName()
+                        + "." + name + "(true))");
+                return;
+            } catch (NoSuchMethodException ignored) {
+                // 该版本没有这个方法名，继续试下一个
+            } catch (Throwable throwable) {
+                logger.error("phrase switch failed (" + name + ")", throwable);
+                return;
+            }
         }
+        logger.info("phrase switch: no t(Z)/s(Z) on " + panel.getClass().getName());
     }
 
     /** 深度优先查找指定类名的剪贴板/常用语面板实例。 */

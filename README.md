@@ -1,6 +1,6 @@
 # 小布输入法下滑快捷键（XiaoBu-Swipe）
 
-![Android](https://img.shields.io/badge/Android-9.0%2B-3DDC84?logo=android&logoColor=white) ![LSPosed](https://img.shields.io/badge/LSPosed-libxposed%20API%20102-1E88E5) ![Version](https://img.shields.io/badge/version-2.0.0-2E7D32) ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
+![Android](https://img.shields.io/badge/Android-9.0%2B-3DDC84?logo=android&logoColor=white) ![LSPosed](https://img.shields.io/badge/LSPosed-libxposed%20API%20102-1E88E5) ![Version](https://img.shields.io/badge/version-2.5.2-2E7D32) ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
 
 为 OPPO / 一加 / realme 的**小布输入法（Breeno Keyboard）**增加可自定义的按键滑动快捷操作。
 
@@ -16,9 +16,10 @@
 | ------- | ------------------------------------------------------------------------------------------------------------- |
 | 四方向滑动   | 上 / 下 / 左 / 右四个方向独立绑定动作，互不影响                                                                                  |
 | 全按键覆盖   | 26 字母键、九宫格 2–9、13 个特殊键（退格、回车、空格、大小写切换、符号、123、逗号、句号、拼/英、重输、@#、问号、感叹号）                                          |
-| 25 种动作  | 全选、剪切、复制、粘贴、复制全部、剪切全部、段首/段尾、选至段首/段尾、文首/文末、选至文首/文末、剪贴板面板、常用语、撤销、重做、大小写模式切换、输入指定内容、上/下一个输入法、输入法选择器、粘贴并发送、发送已有内容 |
+| 25 种动作  | 全选、剪切、复制、粘贴、复制全部、剪切全部、段首/段尾、选至段首/段尾、文首/文末、选至文首/文末、剪贴板面板、打开常用语、撤销、重做、大小写模式切换、输入指定内容、上/下一个输入法、输入法选择器、粘贴并发送、发送已有内容 |
 | 按方向设距离  | 26 键 6–40dp、九宫格 10–200dp；不单独设置时跟随全局默认                                                                         |
 | 原生手势屏蔽  | 某方向有自定义绑定即接管该方向的原生手势，未绑定方向完全保留原生行为                                                                            |
+| 手写不抢手势  | 已配置手势的按键会自动屏蔽小布自带「键盘手写」：即便打开并触发了输入法的键盘手写，在这些按键上滑动仍照常触发模块动作（触摸透传给键盘），未配置的按键保持原生手写行为；手写笔迹未消失期间临时解除这些按键的屏蔽并暂停模块手势，可在任意按键上接着起笔续写（v2.5.1 起） |
 | 四方向文本   | 「输入指定内容」可为同一按键的四个方向分别保存不同文本                                                                                   |
 | 多键共用    | 同一功能可同时绑定在多个按键上，互不顶替                                                                                          |
 | 一键解绑    | 方向弹窗左下角一次清空该键四个方向的动作、距离与文本                                                                                    |
@@ -44,7 +45,7 @@
 | ---- | ------------------------------------------------------------------ |
 | 系统   | Android 9.0（API 28）及以上                                             |
 | 框架   | LSPosed（libxposed API 101 / 102）                                   |
-| 目标应用 | 小布输入法 / Breeno Keyboard（`com.oplus.keyboard`），已在 1.9.18.17-mkt 上验证 |
+| 目标应用 | 小布输入法 / Breeno Keyboard（`com.oplus.keyboard`），适配 1.10.24.17-mkt（保留 1.9.25 / 1.9.18 / 1.8.35 坐标回退） |
 | 构建环境 | JDK 17+、Android SDK Platform 37、Gradle 8.10.2                      |
 
 > 目标应用升级后若 R8 重新混淆，反射坐标可能失效，届时需要按新版本重新适配（见 `NativePanelBridge` 的多版本坐标表）。
@@ -132,8 +133,8 @@ keyPassword=******
 版本号统一由根目录 `gradle.properties` 管理：
 
 ```properties
-VERSION_CODE=51
-VERSION_NAME=2.0.0
+VERSION_CODE=62
+VERSION_NAME=2.5.2
 ```
 
 ---
@@ -149,7 +150,7 @@ XiaoBu-Swipe/
 │  ├─ libs/api-102.0.0.aar            # libxposed API 102（本地依赖，离线可构建）
 │  └─ src/main/
 │     ├─ AndroidManifest.xml
-│     ├─ java/app/xiaobuswipe/        # 21 个源文件
+│     ├─ java/app/xiaobuswipe/        # 22 个源文件
 │     │  ├─ MainHook.java             # 手势拦截与动作执行
 │     │  ├─ MainActivity.java         # 模块设置界面
 │     │  ├─ AboutActivity.java        # 关于页（独立 Activity）
@@ -157,7 +158,8 @@ XiaoBu-Swipe/
 │     │  ├─ ConfigCodec.java          # 配置序列化（兼容旧格式）
 │     │  ├─ ActionRegistry.java       # 动作注册表
 │     │  ├─ KeyResolver.java          # 按键识别
-│     │  └─ NativePanelBridge.java    # 原生剪贴板/常用语面板桥接
+│     │  ├─ NativePanelBridge.java    # 原生剪贴板/常用语面板桥接
+│     │  ├─ HandwritingForbidGate.java # 已配置手势按键屏蔽键盘手写（1.10.24+）
 │     ├─ res/                         # 图标、赞赏码、文案
 │     └─ resources/META-INF/xposed/   # module.prop / scope.list / java_init.list
 ├─ docs/
@@ -179,7 +181,7 @@ XiaoBu-Swipe/
 
 完整变更见 [CHANGELOG.md](CHANGELOG.md)（纯文本版：[docs/CHANGELOG.txt](docs/CHANGELOG.txt)）。
 
-当前版本 **2.0.0（versionCode 51）** 的主要变化：四方向滑动、全按键覆盖、每键每方向触发距离、原生手势屏蔽、大小写模式切换、多键共用同一功能、动作搜索、关于页等。
+当前版本 **2.5.2（versionCode 62）**：在 v2.5.0「已配置手势的按键自动屏蔽小布键盘手写」的基础上，手写笔迹未消失期间自动解除这些按键的屏蔽并暂停模块手势，可在任意按键上接着起笔续写（v2.5.2 改为手写引擎落笔/清空事件驱动判定）。完整功能见 v2.5.2、v2.5.1、v2.5.0 与 v2.0.0 章节。
 
 ---
 

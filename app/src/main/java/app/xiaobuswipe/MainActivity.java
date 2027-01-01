@@ -37,8 +37,12 @@ import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.IntConsumer;
 
 public final class MainActivity extends Activity {
@@ -282,7 +286,7 @@ public final class MainActivity extends Activity {
     private View buildQwertyCard() {
         LinearLayout card = createCard(
                 "26 键手势",
-                "点击按键 → 选方向 → 选动作；长按方向项可单独设置触发距离，长按按键设置自定义标签。",
+                "点击按键 → 选方向 → 选动作；长按方向项可单独设置触发距离，长按按键设置自定义标签。已配置手势的按键会自动屏蔽小布「键盘手写」，滑动不会被手写截走。",
                 true);
 
         LinearLayout keyboard = vertical();
@@ -370,7 +374,7 @@ public final class MainActivity extends Activity {
     private View buildT9Card() {
         LinearLayout card = createCard(
                 "九宫格手势",
-                "2–9 可设置。点击按键 → 选方向 → 选动作；长按方向项单独设置触发距离。",
+                "2–9 可设置。点击按键 → 选方向 → 选动作；长按方向项单独设置触发距离。已配置手势的按键会自动屏蔽小布「键盘手写」。",
                 true);
 
         LinearLayout keyboard = vertical();
@@ -464,8 +468,8 @@ public final class MainActivity extends Activity {
         LinearLayout card = createCard(
                 t9Mode ? "九宫格其它按键" : "26 键其它按键",
                 t9Mode
-                        ? "点击按键 → 选方向 → 选动作；配置后该方向原生行为被屏蔽。长按方向项可单独设触发距离。"
-                        : "点击按键 → 选方向 → 选动作。",
+                        ? "点击按键 → 选方向 → 选动作；已配置手势的按键会自动屏蔽小布「键盘手写」。长按方向项可单独设触发距离。"
+                        : "点击按键 → 选方向 → 选动作；已配置手势的按键会自动屏蔽小布「键盘手写」。",
                 true);
         LinearLayout grid = vertical();
         grid.setPadding(dp(10), dp(6), dp(10), dp(10));
@@ -803,7 +807,7 @@ public final class MainActivity extends Activity {
 
     // ==================== 四方向手势配置 ====================
 
-    /** 点击按键后的入口：先选方向（长按方向项可单独设置该方向的触发距离）。 */
+    /** 点击按键后的入口：四方向滑动设置（长按方向项可单独设置触发距离）。 */
     private void showDirectionPicker(String keyId, boolean t9, String title) {
         String[] items = new String[Config.DIR_COUNT];
         // 按「上、下、左、右」展示；只有单独设过触发距离时才附上 dp，默认值不再显示
@@ -819,20 +823,39 @@ public final class MainActivity extends Activity {
             items[i] = Config.DIR_SHORT[dir] + " " + Config.DIR_NAMES[dir]
                     + " · " + name + distLabel;
         }
+
+        LinearLayout content = vertical();
+        content.setPadding(dp(6), dp(4), dp(6), dp(4));
+        final AlertDialog[] holder = new AlertDialog[1];
+
+        for (int i = 0; i < Config.DIR_COUNT; i++) {
+            final int dir = Config.DIR_DISPLAY_ORDER[i];
+            TextView row = text(items[i], 15, COLOR_TEXT);
+            row.setPadding(dp(16), dp(13), dp(16), dp(13));
+            int ripple = selectableItemBackground();
+            if (ripple != 0) row.setBackgroundResource(ripple);
+            row.setOnClickListener(v -> {
+                if (holder[0] != null) holder[0].dismiss();
+                showDirectionActionPicker(keyId, t9, dir, title);
+            });
+            // 长按方向项 → 设置该方向独立触发距离
+            row.setOnLongClickListener(v -> {
+                if (holder[0] != null) holder[0].dismiss();
+                showDirectionDistanceDialog(keyId, t9, dir, title);
+                return true;
+            });
+            content.addView(row, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(title + " · 选择滑动方向")
-                .setItems(items, (d, which) -> showDirectionActionPicker(
-                        keyId, t9, Config.DIR_DISPLAY_ORDER[which], title))
+                .setTitle(title + " · 滑动设置")
+                .setView(content)
                 .setNeutralButton("解除绑定", (d, w) -> clearKeyBindings(keyId, t9, title))
                 .setNegativeButton("取消", null)
                 .create();
+        holder[0] = dialog;
         dialog.show();
-        // 长按方向项 → 设置该方向独立触发距离
-        dialog.getListView().setOnItemLongClickListener((parent, view, position, id) -> {
-            dialog.dismiss();
-            showDirectionDistanceDialog(keyId, t9, Config.DIR_DISPLAY_ORDER[position], title);
-            return true;
-        });
     }
 
     /** 一键解除该按键四个方向的全部绑定与距离，并清掉文本插入/禁用标记。 */
@@ -1045,19 +1068,11 @@ public final class MainActivity extends Activity {
     }
 
     private int dirAction(String keyId, boolean t9, int dir) {
-        if (dir == Config.DIR_DOWN) {
-            int special = Config.specialIndex(keyId);
-            if (special < 0) {
-                if (keyId.length() == 1) {
-                    char c = Character.toLowerCase(keyId.charAt(0));
-                    if (c >= 'a' && c <= 'z') return actionForQwertyKey(keyId);
-                    if (c >= '2' && c <= '9') return Config.validAction(t9Actions[c - '0']);
-                }
-            }
-        }
+        // 方向动作统一以 qwertyDirs / t9Dirs / specialDirs 为准（含下滑方向），
+        // 旧版字符串键仅作为保存时的兼容输出。
         int special = Config.specialIndex(keyId);
         if (special >= 0) return specialDirs[special][dir];
-        if (keyId.length() == 1) {
+        if (keyId != null && keyId.length() == 1) {
             char c = Character.toLowerCase(keyId.charAt(0));
             if (c >= 'a' && c <= 'z') return qwertyDirs[c - 'a'][dir];
             if (c >= '2' && c <= '9') return t9Dirs[c - '0'][dir];
@@ -1202,7 +1217,9 @@ public final class MainActivity extends Activity {
     private interface LabelValueChanged { void apply(String value); }
 
     private void showQwertyLabelDialog(char letter) {
-        int action = actionForQwertyKey(String.valueOf(letter));
+        String keyId = String.valueOf(letter);
+        int primary = primaryUiDirection(keyId, false);
+        int action = primary < 0 ? Config.ACTION_NONE : dirAction(keyId, false, primary);
         showLabelDialog(Character.toUpperCase(letter) + " 键显示标签",
                 qwertyCustomLabels[letter - 'a'], Config.shortActionLabel(action), value -> {
                     qwertyCustomLabels[letter - 'a'] = value;
@@ -1211,7 +1228,9 @@ public final class MainActivity extends Activity {
     }
 
     private void showT9LabelDialog(int digit) {
-        int action = t9Actions[digit];
+        String keyId = String.valueOf(digit);
+        int primary = primaryUiDirection(keyId, true);
+        int action = primary < 0 ? Config.ACTION_NONE : dirAction(keyId, true, primary);
         showLabelDialog(Config.t9Label(digit) + " 显示标签",
                 t9CustomLabels[digit], Config.shortActionLabel(action), value -> {
                     t9CustomLabels[digit] = value;
@@ -1299,6 +1318,11 @@ public final class MainActivity extends Activity {
             Toast.makeText(this,
                     "“" + Config.actionName(action) + "”当前绑定：" + allKeys,
                     Toast.LENGTH_SHORT).show();
+        } else if (action != Config.ACTION_NONE) {
+            Toast.makeText(this,
+                    "“" + Config.actionName(action) + "”已绑定到 "
+                            + key.toUpperCase(Locale.ROOT) + " 键下滑",
+                    Toast.LENGTH_SHORT).show();
         } else if (previousAction != Config.ACTION_NONE) {
             Toast.makeText(this,
                     key.toUpperCase(Locale.ROOT) + " 已取消绑定", Toast.LENGTH_SHORT).show();
@@ -1374,6 +1398,11 @@ public final class MainActivity extends Activity {
         qwertyKeys[2] = "c";
         qwertyKeys[3] = "v";
         disabledKeys = "";
+        for (int i = 0; i < 26; i++) qwertyDirs[i][Config.DIR_DOWN] = Config.ACTION_NONE;
+        for (char c = 'a'; c <= 'z'; c++) {
+            qwertyDirs[c - 'a'][Config.DIR_DOWN] =
+                    actionForQwertyKey(String.valueOf(c));
+        }
         updateAllQwertyViews();
         Toast.makeText(this, "已恢复默认映射，点击底部按钮保存", Toast.LENGTH_SHORT).show();
     }
@@ -1386,6 +1415,7 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("清空", (dialog, which) -> {
                     Arrays.fill(qwertyKeys, "");
                     Arrays.fill(qwertyInsertTexts, "");
+                    for (int i = 0; i < 26; i++) qwertyDirs[i][Config.DIR_DOWN] = Config.ACTION_NONE;
                     disabledKeys = "";
                     updateAllQwertyViews();
                 })
@@ -1400,6 +1430,7 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("清空", (dialog, which) -> {
                     for (int digit = 2; digit <= 9; digit++) {
                         t9Actions[digit] = Config.ACTION_NONE;
+                        t9Dirs[digit][Config.DIR_DOWN] = Config.ACTION_NONE;
                         t9InsertTexts[digit] = "";
                         updateT9View(digit);
                     }
@@ -1477,9 +1508,7 @@ public final class MainActivity extends Activity {
                 if (!Config.normalizeInsertedText(qwertyDirTexts[i][dir]).isEmpty()) {
                     action = Config.ACTION_INSERT_TEXT;
                 }
-                if (dir != Config.DIR_DOWN || action == Config.ACTION_INSERT_TEXT) {
-                    config.qwertyDirActions[i][dir] = action;
-                }
+                config.qwertyDirActions[i][dir] = action;
                 config.qwertyDirDistances[i][dir] = qwertyDist[i][dir];
             }
         }
@@ -1490,9 +1519,7 @@ public final class MainActivity extends Activity {
                 if (!Config.normalizeInsertedText(t9DirTexts[i][dir]).isEmpty()) {
                     action = Config.ACTION_INSERT_TEXT;
                 }
-                if (dir != Config.DIR_DOWN || action == Config.ACTION_INSERT_TEXT) {
-                    config.t9DirActions[i][dir] = action;
-                }
+                config.t9DirActions[i][dir] = action;
                 config.t9DirDistances[i][dir] = t9Dist[i][dir];
             }
         }
@@ -1507,6 +1534,7 @@ public final class MainActivity extends Activity {
                 config.specialDirDistances[i][dir] = specialDist[i][dir];
             }
         }
+        config.refreshActionFlags();
     }
 
     private void save() {

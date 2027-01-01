@@ -39,6 +39,8 @@ final class Config {
     static final String KEY_SHOW_KEY_LABELS = "show_key_labels";
     static final String KEY_SHOW_TRIGGER_HINT = "show_trigger_hint";
     static final String KEY_HIDE_ICON = "hide_icon";
+    /** 显式按键方向动作表：key_action_<keyId>[@dir] = actionId（覆盖旧版字符串键，支持任意动作）。 */
+    static final String KEY_ACTION_PREFIX = "key_action_";
     static final String KEY_REVISION = "revision";
     static final String KEY_QWERTY_LABEL_PREFIX = "qwerty_label_";
     static final String KEY_T9_LABEL_PREFIX = "t9_label_";
@@ -282,6 +284,11 @@ final class Config {
         // 5) 禁用键：四个方向全部标记为 DISABLE（同时屏蔽原生手势）
         bindDisabled(disabledKeys);
 
+        refreshActionFlags();
+    }
+
+    /** 重新计算「是否存在任一方向绑定」。 */
+    void refreshActionFlags() {
         hasAnyBinding = false;
         outer:
         for (int[][] table : new int[][][]{qwertyDirActions, t9DirActions, specialDirActions}) {
@@ -294,6 +301,33 @@ final class Config {
                 }
             }
         }
+    }
+
+    /** 该键是否已在模块里配置过手势：任一方向动作非 ACTION_NONE（含「禁用下滑」）。 */
+    boolean isKeyConfigured(String keyId) {
+        if (keyId == null || keyId.isEmpty()) return false;
+        String id = keyId.trim().toLowerCase(Locale.ROOT);
+        int special = specialIndex(id);
+        if (special >= 0) return hasAnyAction(specialDirActions[special]);
+        if (id.length() == 1) {
+            char c = id.charAt(0);
+            if (c >= 'a' && c <= 'z') return hasAnyAction(qwertyDirActions[c - 'a']);
+            if (c >= '2' && c <= '9') return hasAnyAction(t9DirActions[c - '0']);
+        }
+        return false;
+    }
+
+    /** 是否至少有一个按键配置了手势（用于快速跳过按键命中测试）。 */
+    boolean hasAnyConfiguredKey() {
+        return hasAnyBinding;
+    }
+
+    private static boolean hasAnyAction(int[] row) {
+        if (row == null) return false;
+        for (int action : row) {
+            if (action != ACTION_NONE) return true;
+        }
+        return false;
     }
 
     /**

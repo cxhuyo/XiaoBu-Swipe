@@ -121,7 +121,7 @@ final class ActionRegistry {
                 FLAG_PARAGRAPH));
         put(qwerty(Config.ACTION_OPEN_CLIPBOARD, "剪贴板", "剪贴", Config.KEY_OPEN_CLIPBOARD,
                 c -> c.openClipboard, (c, v) -> c.openClipboard = v, FLAG_NATIVE_PANEL));
-        put(qwerty(Config.ACTION_OPEN_QUICK_PHRASE, "快捷发送", "快捷", Config.KEY_OPEN_QUICK_PHRASE,
+        put(qwerty(Config.ACTION_OPEN_QUICK_PHRASE, "打开常用语", "常用语", Config.KEY_OPEN_QUICK_PHRASE,
                 c -> c.openQuickPhrase, (c, v) -> c.openQuickPhrase = v, FLAG_NATIVE_PANEL));
         put(qwerty(Config.ACTION_COPY_ALL, "复制全部", "全复制", Config.KEY_COPY_ALL,
                 c -> c.copyAll, (c, v) -> c.copyAll = v, FLAG_COMPOUND));

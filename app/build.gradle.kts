@@ -53,6 +53,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    buildFeatures {
+        // 生成 BuildConfig，供运行日志输出模块版本号（避免在源码里硬编码版本）
+        buildConfig = true
+    }
+
     packaging {
         resources {
             // libxposed 模块元数据必须原样保留（module.prop / scope.list / java_init.list）

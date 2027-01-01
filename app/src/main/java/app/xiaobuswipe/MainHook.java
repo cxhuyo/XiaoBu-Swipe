@@ -61,10 +61,20 @@ public final class MainHook extends XposedModule {
                 @Override public void error(String message, Throwable throwable) { logError(message, throwable); }
             });
     private final ConfigBridge configBridge = new ConfigBridge(TARGET, new ConfigBridge.Listener() {
-        @Override public void onConfigChanged(Config config) { labelGeometry.clear(); }
+        @Override public void onConfigChanged(Config config) {
+            labelGeometry.clear();
+        }
         @Override public void info(String message) { logInfo(message); }
         @Override public void error(String message, Throwable throwable) { logError(message, throwable); }
     });
+    private final HandwritingForbidGate handwriteForbidGate = new HandwritingForbidGate(
+            new HandwritingForbidGate.Logger() {
+                @Override public void info(String message) { logInfo(message); }
+                @Override public void error(String message, Throwable throwable) { logError(message, throwable); }
+            },
+            () -> configBridge.current(),
+            this::currentRuntimeKeyboard,
+            keyResolver);
     private final ConcurrentHashMap<Method, Boolean> keyboardDrawHookedMethods = new ConcurrentHashMap<>();
     private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private volatile long labelPaintSignature = Long.MIN_VALUE;
@@ -107,8 +117,9 @@ public final class MainHook extends XposedModule {
         if (!TARGET.equals(param.getPackageName())) return;
         logInfo("event=package_ready target=" + TARGET);
         try {
-            installHooks();
-            logInfo("v2.0.0 entered target package " + TARGET);
+            installHooks(param.getClassLoader());
+            logInfo("v" + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE
+                    + ") entered target package " + TARGET);
         } catch (Throwable throwable) {
             logError("initialization failed", throwable);
         }
@@ -118,7 +129,7 @@ public final class MainHook extends XposedModule {
         void run(XposedInterface.Chain chain) throws Throwable;
     }
 
-    private synchronized void installHooks() throws Exception {
+    private synchronized void installHooks(ClassLoader targetLoader) throws Exception {
         if (hooksInstalled) return;
 
         hookAfter(Application.class.getDeclaredMethod("attach", Context.class),
@@ -144,9 +155,117 @@ public final class MainHook extends XposedModule {
                 .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                 .intercept(this::interceptDispatchTouch);
 
+        installHandwritingForbidHooks(targetLoader);
+
         hooksInstalled = true;
         logInfo("[OK] Hook 1/1: View dispatchTouchEvent + IMService lifecycle");
         logInfo("All hooks installed successfully");
+    }
+
+    /**
+     * 「为已配置手势的按键屏蔽键盘手写」相关 hook（小布 1.10.24 起）：
+     * <ul>
+     *   <li>包装 {@code HwSurfaceView.setKbWriteForbid} 注入的谓词：起笔落在模块已配置
+     *       手势的按键上时返回「禁止手写」，触摸透传给键盘，模块滑动照常工作；其余按键
+     *       沿用原生谓词（退格、光标等原生优先规则不变）；</li>
+     *   <li>在 {@code HwSurfaceView.onTouchEvent} 调用栈内置位，MainHook 据此忽略原生
+     *       手写过程中转发给键盘视图的触摸流，避免与模块手势重复触发。</li>
+     * </ul>
+     * 类不存在（旧版小布）时静默跳过。
+     */
+    private void installHandwritingForbidHooks(ClassLoader targetLoader) {
+        try {
+            Class<?> surface = Class.forName(
+                    "com.oplus.keyboard.handwritelib.HwSurfaceView", false, targetLoader);
+            Method setForbid = null;
+            for (Method candidate : surface.getDeclaredMethods()) {
+                if ("setKbWriteForbid".equals(candidate.getName())
+                        && candidate.getParameterTypes().length == 1) {
+                    setForbid = candidate;
+                    break;
+                }
+            }
+            if (setForbid != null) {
+                final Class<?> predicateType = setForbid.getParameterTypes()[0];
+                setForbid.setAccessible(true);
+                Method forbidMethod = setForbid;
+                hook(forbidMethod)
+                        .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            Object argument = chain.getArg(0);
+                            if (argument == null || handwriteForbidGate.isGateProxy(argument)) {
+                                return chain.proceed();
+                            }
+                            Object wrapped = handwriteForbidGate.wrapForbidPredicate(argument, predicateType);
+                            if (wrapped == null) return chain.proceed();
+                            return chain.proceed(new Object[]{wrapped});
+                        });
+                logInfo("[OK] handwrite forbid: setKbWriteForbid hooked");
+            }
+            Method touchEvent = surface.getDeclaredMethod("onTouchEvent", MotionEvent.class);
+            touchEvent.setAccessible(true);
+            hook(touchEvent)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        Object target = chain.getThisObject();
+                        if (target instanceof View) handwriteForbidGate.beginNativeTouch((View) target);
+                        try {
+                            return chain.proceed();
+                        } finally {
+                            handwriteForbidGate.endNativeTouch();
+                        }
+                    });
+            logInfo("[OK] handwrite forbid: HwSurfaceView.onTouchEvent hooked");
+
+            installInkStateHooks(targetLoader);
+        } catch (ClassNotFoundException ignored) {
+            logInfo("handwrite forbid: HwSurfaceView not present, skipped");
+        } catch (Throwable throwable) {
+            logError("handwrite forbid hook install failed", throwable);
+        }
+    }
+
+    /**
+     * 手写笔迹存在期判定 hook：小布手写引擎 {@code AsaDrawEngine}
+     * <ul>
+     *   <li>{@code onDown(FFFFF)} 落笔 → 笔迹开始存在；</li>
+     *   <li>{@code clearAll()} 清空画布（抬笔约 0.6s 后淡出结束、候选提交或收起手写层）→
+     *       笔迹消失。</li>
+     * </ul>
+     * 状态交给 {@link HandwritingForbidGate}，用于「笔迹存在期间解除已配置按键屏蔽并暂停
+     * 模块手势」。引擎类不存在时静默跳过。
+     */
+    private void installInkStateHooks(ClassLoader targetLoader) {
+        try {
+            Class<?> engine = Class.forName(
+                    "com.asa.paintview.widget.AsaDrawEngine", false, targetLoader);
+            Method onDown = engine.getDeclaredMethod("onDown",
+                    float.class, float.class, float.class, float.class, float.class);
+            onDown.setAccessible(true);
+            hook(onDown)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        handwriteForbidGate.markInkStarted(chain.getThisObject());
+                        return chain.proceed();
+                    });
+            logInfo("[OK] handwrite forbid: AsaDrawEngine.onDown hooked");
+            Method clearAll = engine.getDeclaredMethod("clearAll");
+            clearAll.setAccessible(true);
+            hook(clearAll)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        try {
+                            return chain.proceed();
+                        } finally {
+                            handwriteForbidGate.markInkCleared(chain.getThisObject());
+                        }
+                    });
+            logInfo("[OK] handwrite forbid: AsaDrawEngine.clearAll hooked");
+        } catch (ClassNotFoundException ignored) {
+            logInfo("handwrite forbid: AsaDrawEngine not present, skipped");
+        } catch (Throwable throwable) {
+            logError("handwrite forbid: ink state hook install failed", throwable);
+        }
     }
 
     private void hookAfter(Method method, ChainAction action) {
@@ -259,6 +378,13 @@ public final class MainHook extends XposedModule {
         MotionEvent event = (MotionEvent) eventObject;
         int actionMasked = event.getActionMasked();
 
+        // 处于 HwSurfaceView 触摸处理栈内的事件（原生手写判定的转发流）归原生处理，模块不参与，
+        // 否则会在「允许手写的按键」上与原生手写同时触发一次模块动作。
+        if (handwriteForbidGate.isNativeTouchDispatch()) {
+            if (tracker.matches(view)) tracker.clear(view);
+            return chain.proceed();
+        }
+
         Class<?> keyboardBase = keyboardBaseClass;
         if (keyboardBase == null) {
             if (actionMasked != MotionEvent.ACTION_DOWN) return chain.proceed();
@@ -279,11 +405,25 @@ public final class MainHook extends XposedModule {
             return chain.proceed();
         }
 
+        // 手写笔迹仍存在期间：已配置手势的按键已解除手写屏蔽，期间屏蔽模块手势，
+        // 避免同一手势同时触发原生手写与模块动作（笔迹清空后自动恢复）。
+        if (handwriteForbidGate.isInkPresent()) {
+            tracker.clear(view);
+            if (actionMasked == MotionEvent.ACTION_DOWN || actionMasked == MotionEvent.ACTION_UP) {
+                view.post(() -> hideKeyboardHint(0L));
+            }
+            return chain.proceed();
+        }
+
         if (actionMasked == MotionEvent.ACTION_DOWN) {
             ensureKeyboardDrawHook(view.getClass(), view);
             if (!configBridge.isLoaded()) ensureConfigSync(view.getContext());
         }
         return interceptKeyboardTouch(chain, view, event);
+    }
+
+    private View currentRuntimeKeyboard() {
+        return runtimeKeyboardRef.get();
     }
 
     private KeyboardRuntimeState runtimeStateFor(View keyboard) {
@@ -554,6 +694,7 @@ public final class MainHook extends XposedModule {
         final int maskedAction = event.getActionMasked();
         KeyboardRuntimeState runtime = runtimeStateFor(keyboard);
         Config config = configBridge.current();
+
         if (event.getPointerCount() != 1) {
             if (maskedAction == MotionEvent.ACTION_UP || maskedAction == MotionEvent.ACTION_CANCEL) {
                 tracker.clear(keyboard);
@@ -711,7 +852,8 @@ public final class MainHook extends XposedModule {
         float[] rect = findKeyRect(keyboard, Config.KEY_SHIFT);
         if (rect == null) return setShiftStateDirectly(keyboard, -1);
         int current = readShiftState(keyboard);
-        boolean locked = current == 2;
+        boolean locked = current == shiftStateValue(keyboard.getClass().getClassLoader(),
+                "UPPER_LOCK_CASE", 4);
         float x = (rect[0] + rect[2]) * 0.5f;
         float y = (rect[1] + rect[3]) * 0.5f;
         synthesizing = true;
@@ -731,29 +873,62 @@ public final class MainHook extends XposedModule {
     }
 
     /**
-     * 读取当前 ShiftState。小布的点击路径调用 q() 写 y.T，而状态机另有一套 y.R，
-     * 两者可能不一致，故取"是否有任一为锁定(2)"，避免已锁定时又叠加两次点击。
+     * 小布版本的 Shift 状态坐标表。
+     * 1.10.24 起状态字段与写入方法从 input.manager.y / r 整体搬到 input.manager.D / v，
+     * 写入方法名由 q/r 变为 x/y，语义不变（x=显示态写 T，y=引擎态写 R 并通知 Kernel）。
      */
-    private int readShiftState(View keyboard) {
+    private static final String[][] SHIFT_VARIANTS = {
+            // {状态类, 写入器类, 显示态写入方法, 引擎态写入方法}
+            {"com.oplus.keyboard.input.manager.D",
+                    "com.oplus.keyboard.input.manager.v", "x", "y"},
+            {"com.oplus.keyboard.input.manager.y",
+                    "com.oplus.keyboard.input.manager.r", "q", "r"},
+    };
+
+    /** 读取 ShiftState 枚举常量对应的整型值（LOWER_CASE=2 / UPPER_CASE=3 / UPPER_LOCK_CASE=4）。 */
+    private static int shiftStateValue(ClassLoader loader, String constant, int fallback) {
         try {
-            Class<?> stateClass = keyboard.getClass().getClassLoader()
-                    .loadClass("com.oplus.keyboard.input.manager.y");
-            int r = readStaticInt(stateClass, "R");
-            int t = readStaticInt(stateClass, "T");
-            if (r == 2 || t == 2) return 2;
-            return Math.max(r, t);
+            Class<?> enumClass = loader.loadClass("com.oplus.keyboard.base.enums.ShiftState");
+            Object value = enumClass.getField(constant).get(null);
+            Object number = enumClass.getMethod("getValue").invoke(value);
+            return number instanceof Number ? ((Number) number).intValue() : fallback;
         } catch (Throwable ignored) {
-            return 0;
+            return fallback;
         }
     }
 
-    private static int readStaticInt(Class<?> type, String name) {
+    /**
+     * 读取当前 ShiftState。小布的点击路径写 T（显示态），状态机另有一套 R（引擎态），
+     * 两者可能不一致，故只要任一为 UPPER_LOCK_CASE 即视为已锁定。
+     */
+    private int readShiftState(View keyboard) {
+        ClassLoader loader = keyboard.getClass().getClassLoader();
+        int lock = shiftStateValue(loader, "UPPER_LOCK_CASE", 4);
+        for (String[] variant : SHIFT_VARIANTS) {
+            try {
+                Class<?> stateClass = loader.loadClass(variant[0]);
+                Integer r = readStaticInt(stateClass, "R");
+                Integer t = readStaticInt(stateClass, "T");
+                if (r == null && t == null) continue;
+                int rv = r == null ? 0 : r;
+                int tv = t == null ? 0 : t;
+                if (rv == lock || tv == lock) return lock;
+                return Math.max(rv, tv);
+            } catch (Throwable ignored) {
+                // 该版本没有这个状态类，继续试下一套坐标
+            }
+        }
+        return 0;
+    }
+
+    private static Integer readStaticInt(Class<?> type, String name) {
         try {
             Field field = type.getDeclaredField(name);
+            if (field.getType() != int.class) return null;
             field.setAccessible(true);
             return field.getInt(null);
         } catch (Throwable ignored) {
-            return 0;
+            return null;
         }
     }
 
@@ -784,32 +959,36 @@ public final class MainHook extends XposedModule {
     }
 
     /**
-     * 直接写 ShiftState：同时调用 q(int)（写 y.T/y.U）与 r(int)（写 y.R/y.S 并通知 Kernel），
+     * 直接写 ShiftState：先写显示态（T），再写引擎态（R 并通知 Kernel），
      * 覆盖两套状态字段，尽量让引擎与键面都感知到大写变化。
      * target < 0 表示按当前状态取反（找不到 Shift 键时的兜底）。
      */
     private boolean setShiftStateDirectly(View keyboard, int target) {
-        try {
-            ClassLoader loader = keyboard.getClass().getClassLoader();
-            Class<?> stateClass = loader.loadClass("com.oplus.keyboard.input.manager.y");
-            Field shiftField = stateClass.getDeclaredField("R");
-            shiftField.setAccessible(true);
-            int current = shiftField.getInt(null);
-            int desired = target >= 0 ? target : (current == 2 ? 0 : 2);
-
-            Class<?> manager = loader.loadClass("com.oplus.keyboard.input.manager.r");
-            Method setTmp = manager.getDeclaredMethod("q", int.class);   // 显示态
-            setTmp.setAccessible(true);
-            setTmp.invoke(null, desired);
-            Method setState = manager.getDeclaredMethod("r", int.class); // 引擎态 + Kernel
-            setState.setAccessible(true);
-            setState.invoke(null, desired);
-            logInfo("event=caps_state " + current + " -> " + desired);
-            return true;
-        } catch (Throwable throwable) {
-            logError("caps_state failed", throwable);
-            return false;
+        ClassLoader loader = keyboard.getClass().getClassLoader();
+        int lower = shiftStateValue(loader, "LOWER_CASE", 2);
+        int lock = shiftStateValue(loader, "UPPER_LOCK_CASE", 4);
+        Throwable failure = null;
+        for (String[] variant : SHIFT_VARIANTS) {
+            try {
+                Class<?> writer = loader.loadClass(variant[1]);
+                Method setDisplay = writer.getDeclaredMethod(variant[2], int.class); // 显示态
+                setDisplay.setAccessible(true);
+                Method setEngine = writer.getDeclaredMethod(variant[3], int.class);  // 引擎态 + Kernel
+                setEngine.setAccessible(true);
+                Class<?> stateClass = loader.loadClass(variant[0]);
+                Integer currentField = readStaticInt(stateClass, "R");
+                int current = currentField == null ? 0 : currentField;
+                int desired = target >= 0 ? target : (current == lock ? lower : lock);
+                setDisplay.invoke(null, desired);
+                setEngine.invoke(null, desired);
+                logInfo("event=caps_state " + current + " -> " + desired);
+                return true;
+            } catch (Throwable throwable) {
+                failure = throwable;
+            }
         }
+        logError("caps_state failed", failure);
+        return false;
     }
 
     private void showKeyboardHint(View keyboard, String keyLabel, int action, boolean executed) {

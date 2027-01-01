@@ -155,6 +155,31 @@ final class ConfigCodec {
             }
         }
         config.rebuildActionMap();
+        // 显式方向动作表优先：支持任意动作绑定到任意按键/方向。
+        // 旧配置没有这些键（读到 -1）时跳过，保持旧版字符串键推导结果。
+        // 无效动作（如已移除的 27 号手写动作）会被 setKeyAction 归一为未绑定。
+        for (char c = 'a'; c <= 'z'; c++) {
+            String keyId = String.valueOf(c);
+            for (int dir = 0; dir < Config.DIR_COUNT; dir++) {
+                int action = reader.getInt(Config.KEY_ACTION_PREFIX + c + Config.DIR_SUFFIX[dir], -1);
+                if (action >= 0) config.setKeyAction(keyId, false, dir, action);
+            }
+        }
+        for (char d = '2'; d <= '9'; d++) {
+            String keyId = String.valueOf(d);
+            for (int dir = 0; dir < Config.DIR_COUNT; dir++) {
+                int action = reader.getInt(Config.KEY_ACTION_PREFIX + d + Config.DIR_SUFFIX[dir], -1);
+                if (action >= 0) config.setKeyAction(keyId, true, dir, action);
+            }
+        }
+        for (int i = 0; i < Config.SPECIAL_KEYS.length; i++) {
+            String id = Config.SPECIAL_KEYS[i];
+            for (int dir = 0; dir < Config.DIR_COUNT; dir++) {
+                int action = reader.getInt(Config.KEY_ACTION_PREFIX + id + Config.DIR_SUFFIX[dir], -1);
+                if (action >= 0) config.setKeyAction(id, false, dir, action);
+            }
+        }
+        config.refreshActionFlags();
         return config;
     }
 
@@ -206,6 +231,27 @@ final class ConfigCodec {
         }
 
         writer.putString(Config.KEY_DISABLED_KEYS, config.disabledKeys == null ? "" : config.disabledKeys);
+        // 显式方向动作表（全量写入，读取时覆盖旧版字符串键推导结果）
+        for (char c = 'a'; c <= 'z'; c++) {
+            int index = c - 'a';
+            for (int dir = 0; dir < Config.DIR_COUNT; dir++) {
+                writer.putInt(Config.KEY_ACTION_PREFIX + c + Config.DIR_SUFFIX[dir],
+                        config.qwertyDirActions[index][dir]);
+            }
+        }
+        for (char d = '2'; d <= '9'; d++) {
+            int digit = d - '0';
+            for (int dir = 0; dir < Config.DIR_COUNT; dir++) {
+                writer.putInt(Config.KEY_ACTION_PREFIX + d + Config.DIR_SUFFIX[dir],
+                        config.t9DirActions[digit][dir]);
+            }
+        }
+        for (int i = 0; i < Config.SPECIAL_KEYS.length; i++) {
+            for (int dir = 0; dir < Config.DIR_COUNT; dir++) {
+                writer.putInt(Config.KEY_ACTION_PREFIX + Config.SPECIAL_KEYS[i]
+                        + Config.DIR_SUFFIX[dir], config.specialDirActions[i][dir]);
+            }
+        }
         writer.putInt(Config.KEY_THRESHOLD, config.thresholdDp);
         writer.putInt(Config.KEY_T9_THRESHOLD, config.t9ThresholdDp);
         writer.putBoolean(Config.KEY_VIBRATION, config.vibration);
@@ -318,6 +364,26 @@ final class ConfigCodec {
                     target.specialDirDistances[i], 0, Config.DIR_COUNT);
         }
         target.rebuildActionMap();
+        // 方向动作以源对象为准（含非旧版字符串键可表达的动作），覆盖 rebuild 推导结果
+        for (int i = 0; i < 26; i++) {
+            String key = String.valueOf((char) ('a' + i));
+            for (int dir = 0; dir < Config.DIR_COUNT; dir++) {
+                target.setKeyAction(key, false, dir, source.qwertyDirActions[i][dir]);
+            }
+        }
+        for (int digit = 2; digit <= 9; digit++) {
+            String key = String.valueOf((char) ('0' + digit));
+            for (int dir = 0; dir < Config.DIR_COUNT; dir++) {
+                target.setKeyAction(key, true, dir, source.t9DirActions[digit][dir]);
+            }
+        }
+        for (int i = 0; i < Config.SPECIAL_KEYS.length; i++) {
+            String key = Config.SPECIAL_KEYS[i];
+            for (int dir = 0; dir < Config.DIR_COUNT; dir++) {
+                target.setKeyAction(key, false, dir, source.specialDirActions[i][dir]);
+            }
+        }
+        target.refreshActionFlags();
         return target;
     }
 
